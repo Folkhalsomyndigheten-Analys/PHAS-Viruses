@@ -1,0 +1,18 @@
+{
+    "sample_name": "",
+    "run_name": "",
+    "target": "",
+    "platform": "",
+    "pipeline": "",
+    "pipeline_version": "",
+    "primary_result": "",
+    "secondary_result": "",
+    "qc": {
+        "sqs": 0,
+        "lqs": 0
+    },
+    "results": {},
+    "extra": {},
+    "trace": {},
+    "schema_version": "1.0"
+}

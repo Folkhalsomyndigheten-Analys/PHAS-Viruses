@@ -1,0 +1,2 @@
+id,reads
+test_flu_,s3://path_to/test_flu_ci.fastq.gz

@@ -1,0 +1,154 @@
+/* ----------------------------------------------------------------------------- 
+set variables
+----------------------------------------------------------------------------- */
+
+:root {
+  --text: #575757;
+  --text_bg: #969696;
+  --bg_color: white;
+  --white: whitesmoke;
+  --font: Tahoma;
+  --table_font: Consolas;
+  --emphasis_bg: #f9f9f9;
+  --line_color: #ddd;
+  --test: pink;
+  --link_color: #005c9a;
+}
+
+/* ----------------------------------------------------------------------------- 
+general settings
+----------------------------------------------------------------------------- */
+body {
+  color: var(--text);
+  font-family: var(--font);
+}
+
+hr {
+  margin-top: 10px;
+  border-top: 2px solid var(--line_color);
+}
+
+/* -----------------------------------------------------------------------------
+headers
+----------------------------------------------------------------------------- */
+h4 {
+  font-size: 18px;
+  margin-top: 2.5em;
+  padding-bottom: 0.5em;
+  border-bottom: 1px dotted var(--text);
+}
+h5 {
+  margin-top: 3em;
+  font-size: 1.5em;
+}
+.infotext {
+  margin-top: 3em;
+}
+
+/* -----------------------------------------------------------------------------
+ tabset
+----------------------------------------------------------------------------- */
+ .tabset.stoptab>h5 {
+  margin: 0;
+}
+
+/* tabset tabs */
+.nav-tabs>li>a {
+  width: 180px;
+  margin-top: 3em;
+  background: whitesmoke;
+  border-bottom: var(--link_color);
+}
+.nav>li>a:focus, .nav>li>a:hover {
+  color: var(--link_color);
+  text-decoration: underline;
+}
+
+/* tabset pills tabs */
+.nav-pills>li>a {
+  border-radius: 21px;
+}
+.nav-pills>li.active>a, .nav-pills>li.active>a:focus, .nav-pills>li.active>a:hover {
+  color: var(--bg_color);
+  background-color: var(--link_color);
+}
+.nav-pills>li {
+    float: right;
+}
+
+/* -----------------------------------------------------------------------------
+expandable log
+----------------------------------------------------------------------------- */
+details {
+  color: var(--link_color);
+  margin-bottom: 10px;
+}
+
+/* table settings */
+table {
+  font-family: var(--table_font);
+}
+.overviewtable td {
+  padding-left: 10px;
+}
+
+/* -----------------------------------------------------------------------------
+columns 
+----------------------------------------------------------------------------- */
+.ncol3 {
+  margin: 0;
+  padding: 0 0 85px;
+}
+.c1 {
+  width: 33%;
+  float: left;
+}
+.c2 {
+  width: 33%;
+  float: left;
+}
+.c3 {
+  width: 33%;
+  float: right;
+}
+
+/* -----------------------------------------------------------------------------
+datatable settings 
+------------------------------------------------------------------------------*/
+table.dataTable {
+  color: var(--text);
+  font-family: var(--table_font);
+}
+
+/* datatable text outside of actual table */
+.dataTables_wrapper .dataTables_length, .dataTables_wrapper .dataTables_filter, .dataTables_wrapper .dataTables_info, .dataTables_wrapper .dataTables_processing, .dataTables_wrapper .dataTables_paginate {
+  color: var(--text_bg);
+}
+.dataTables_wrapper .dataTables_paginate .paginate_button {
+  color: var(--text_bg);
+}
+
+/* datatable column header */
+table.dataTable thead th, table.dataTable thead td {
+  border-bottom: 2px solid var(--line_color);
+}
+
+/* remove color from odd rows */
+table.dataTable.stripe tbody tr.odd, table.dataTable.display tbody tr.odd {
+  background: var(--bg_color);
+}
+
+/* table grouping rows */
+table.dataTable tr.dtrg-group td {
+  background: var(--bg_color);
+  border-bottom: 1px dotted var(--line_color);
+  padding-top: 1.3em;
+}
+
+/* rows in table, remove lines */
+.table>tbody>tr>td, .table>tbody>tr>th, .table>tfoot>tr>td, .table>tfoot>tr>th, .table>thead>tr>td, .table>thead>tr>th {
+  border-top: 0px;
+}
+table.dataTable.no-footer {
+  border-bottom: 2px solid var(--line_color);
+}

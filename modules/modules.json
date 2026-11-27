@@ -1,0 +1,66 @@
+[
+    {
+        "file_name": "bwa.nf",
+        "last_commit_id": "96cfca9466c7ec6d084be508f74ca76e6a1d4689"
+    },
+    {
+        "file_name": "spades.nf",
+        "last_commit_id": "d009c0d236db03ebe806e2f14d930ea98857b35f"
+    },
+    {
+        "file_name": "flye.nf",
+        "last_commit_id": "3f2a074ea452eb96870324c00cd79ddee5a86365"
+    },
+    {
+        "file_name": "fastp.nf",
+        "last_commit_id": "af58e57f052eab0e27bfd570db2f921360640db9"
+    },
+    {
+        "file_name": "fastplong.nf",
+        "last_commit_id": "af58e57f052eab0e27bfd570db2f921360640db9"
+    },
+    {
+        "file_name": "bedtools.nf",
+        "last_commit_id": "26a84a4bcd5dc9bb1c544b3d68a4a1d87b7fe604"
+    },
+    {
+        "file_name": "minimap.nf",
+        "last_commit_id": "21f21bc07d59461a468a27a9739ee6317b3aa421"
+    },
+    {
+        "file_name": "medaka.nf",
+        "last_commit_id": "fff4c1b1ce1f0379e0bdf8e49891f21fbc7ad88e"
+    },
+    {
+        "file_name": "nextclade.nf",
+        "last_commit_id": "d21bc0608405356e5a13a8d2c8ccffc43c45babf"
+    },
+    {
+        "file_name": "pangolin.nf",
+        "last_commit_id": "c9b14b02f1b43d02ae07d91b37af83beeacd3ef7"
+    },
+    {
+        "file_name": "fastqc.nf",
+        "last_commit_id": "77cfad4142e21bf3f8eef541fe15b66b7ad860b8"
+    },
+    {
+        "file_name": "ivar.nf",
+        "last_commit_id": "4d1ff82e95bd7f71871288e5d47f6607fa7b9b15"
+    },
+    {
+        "file_name": "longshot.nf",
+        "last_commit_id": "d52dd8b01c6cb2dcd50021abf662c47d7fe2c265"
+    },
+    {
+        "file_name": "hostile.nf",
+        "last_commit_id": "af58e57f052eab0e27bfd570db2f921360640db9"
+    },
+    {
+        "file_name": "bcftools.nf",
+        "last_commit_id": "05a0c4a46aa7878edb1353619fd9a2a1f79a0520"
+    },
+    {
+        "file_name": "samtools.nf",
+        "last_commit_id": "946c58518256a752192b86002718c996c5a346cc"
+    }
+]

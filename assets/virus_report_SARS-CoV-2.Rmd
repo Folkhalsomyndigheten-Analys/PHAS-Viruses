@@ -1,0 +1,1118 @@
+---
+title: ""
+pagetitle: "PHAS-Viruses report"
+output:
+  html_document:
+    css: "./styles.css"
+params:
+  pipeline_version: ""
+  workflow_type: ""
+  results_json: ""
+  reference_genome: ""
+  reference_annotation: ""
+  primers: ""
+  coverage: ""
+  pathogen: ""
+  fastqc: ""
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.width=9.5)
+
+library(tidyverse)
+library(shiny)
+library(plotly)
+library(knitr)
+# library(sitools)
+# library(DT)
+# kableExtra
+source("functions.R")
+
+print("chunk1")
+# datatable settings and functions
+dt_class <- "compact hover"
+options(
+  DT.options = list(
+    dom = 't', # only show search box and table
+    pageLength = -1
+  )
+)
+dt_table <- function(df, escape = TRUE) {
+  DT::datatable(
+    df,
+    class = dt_class,
+    rownames = FALSE,
+    escape = escape,
+    options = list(
+      columnDefs = list(
+        list(
+          #orderable=FALSE,
+          #targets=0:(ncol(df)-1)
+          className = 'dt-center',
+          defaultContent = "-",
+          targets = "_all"
+        )
+      )
+    )
+  )
+}
+
+# infotext function
+infotext <- function(big_text, small_text) {
+  tags$div(
+    class = 'infotext',
+    tags$span(big_text, style = "font-size: 2em;"),
+    small_text
+  )
+}
+add_space <- function(text, before = 2, after = 0) {
+  spaces_b <- paste(rep("&#160;", before), collapse = "")
+  spaces_a <- paste(rep("&#160;", after), collapse = "")
+  paste0(spaces_b, text, spaces_a)
+}
+```
+
+```{r read data}
+# read data
+results_json <- jsonlite::fromJSON(params$results_json)
+sn <- results_json$sample_name
+report_sample_name <- if (is.null(sn) || length(sn) == 0L) {
+  ""
+} else if (is.na(sn[1])) {
+  ""
+} else {
+  as.character(sn)[1]
+}
+```
+
+<hr>
+```{r header}
+tags$div(
+  HTML(paste(
+    "<h1 style='margin-top: 1em; margin-bottom: 0.5em;'>",
+    tags$span(style="font-weight: bold;", results_json$sample_name),
+    tags$span(style="font-size: 0.55em;", "NGS virus results"),
+    "</h1>"
+  ))
+)
+```
+
+<div class="overviewtable">
+```{r overview_table}
+overview_df <- tibble::tribble(
+  ~x, ~y,
+  "Analysis date:", as.character(as.POSIXct(Sys.Date(), origin="1970-01-01" )),
+  "Pipeline version:", params$pipeline_version,
+  "Target:", as.character(results_json$target %||% ""),
+  "Sequencing Quality Score", as.character(round(results_json$qc$sqs, 2)),
+  "Library Quality Score", as.character(round(results_json$qc$lqs, 2))
+)
+knitr::kable(overview_df, format = "html", col.names = NULL)
+```
+</div>
+
+
+<div class="Summary_table">
+```{r Summary_table}
+# Extract relevant fields
+data_summary <- data.frame(
+  sample_name = results_json$sample_name,
+  run_name = results_json$run_name,
+  platform = results_json$platform,
+  pipeline = results_json$pipeline,
+  pipeline_version = results_json$pipeline_version,
+  primary_result = results_json$primary_result,
+  secondary_result = results_json$secondary_result,
+  pathogen = params$pathogen,
+  schema_version = results_json$schema_version
+)
+
+# Display table
+kable(t(data_summary))
+```
+
+### {.tabset}
+
+#### Amplicon coverage
+```{r amplicon_coverage_check}
+# Amplicon coverage plots are only available when:
+# 1. workflow_type == "wgs" (we have coverage data from assembly)
+# 2. We have primer file (it's amplicon-based sequencing)
+# 3. Coverage file exists and has data
+
+can_plot_amplicon <- params$workflow_type == "wgs" &&
+                     !is.null(params$primers) &&
+                     params$primers != "" &&
+                     file.exists(params$primers) &&
+                     !is.null(params$coverage) &&
+                     file.exists(params$coverage)
+```
+```{r amplicon_coverage_setup}
+if (can_plot_amplicon) {
+  # Read coverage data
+  cov <- params$coverage %>%
+    readr::read_delim(
+      delim = "\t",
+      col_names = c("name", "position", "coverage"),
+      show_col_types = FALSE
+    ) %>%
+    as_tibble()
+
+  # Read primer data
+  primers <- params$primers %>%
+    readr::read_delim(
+      delim = "\t",
+      col_names = c("reference", "start", "end", "name", "score", "strand"),
+      show_col_types = FALSE
+    ) %>%
+    as_tibble() %>%
+    select(2:4) %>%
+    mutate(
+      primer_pair = stringr::str_remove_all(name, "_LEFT|_RIGHT|_L|_R"),
+      primer_no = stringr::str_extract_all(name, "_\\d+") %>%
+                  stringr::str_remove_all("_") %>%
+                  as.numeric(),
+      pool = case_when(primer_no %% 2 == 0 ~ 2, TRUE ~ 1)
+    ) %>%
+    arrange(name)
+
+  # Read annotation data
+  annotation <- params$reference_annotation %>%
+    readr::read_delim(
+      delim = "\t",
+      col_names = c("reference", "start", "end", "name", "score", "strand"),
+      show_col_types = FALSE
+    )
+
+  # Check if we have actual coverage data
+  has_coverage <- !is.null(cov) && nrow(cov) > 0
+
+} else {
+  cov <- NULL
+  primers <- NULL
+  annotation <- NULL
+  has_coverage <- FALSE
+}
+```
+```{r compute_amplicons}
+if(can_plot_amplicon && has_coverage) {
+  amplicons <- compute_amplicon_data(primers, cov)
+  amp1 <- amplicons %>% filter(pool == 1)
+  amp2 <- amplicons %>% filter(pool == 2)
+} else {
+  amplicons <- NULL
+  amp1 <- NULL
+  amp2 <- NULL
+}
+```
+```{r compute_pools}
+if(!is.null(amp1) && !is.null(amp2) && nrow(amp1) > 0 && nrow(amp2) > 0) {
+  red_4_colors <- c("#cccccc", "#fec44f", "#d95f0e", "#993404")
+  pool_1 <- compute_pool_data(amp1, cov, 1, red_4_colors)
+  pool_2 <- compute_pool_data(amp2, cov, 2, red_4_colors)
+} else {
+  pool_1 <- NULL
+  pool_2 <- NULL
+}
+```
+```{r create_plots, fig.height=3.5}
+if(!is.null(amp1) && !is.null(amp2) && !is.null(pool_1) && !is.null(pool_2)) {
+  fig1 <- plot_annotation(annotation, max(cov$position))
+  fig2 <- plot_amplicon_coverage(amp1, red_4_colors)
+  fig3 <- plot_amplicon_coverage(amp2, red_4_colors)
+  fig4 <- plot_pool_coverage(pool_1)
+  fig5 <- plot_pool_coverage(pool_2, neg = TRUE, pool = 2)
+  legend <- plot_legend(levels(amp1$cov_grouped), red_4_colors)
+} else {
+  fig1 <- NULL
+  fig2 <- NULL
+  fig3 <- NULL
+  fig4 <- NULL
+  fig5 <- NULL
+  legend <- NULL
+}
+```
+
+##### Genome coverage by amplicon pool
+```{r plot_amplicon_coverage, fig.height=3.5}
+if(!is.null(fig1) && !is.null(fig4)) {
+  subp <- subplot(
+    fig4, fig2, fig1, fig3, fig5,
+    nrows = 5,
+    shareX = TRUE,
+    heights = c(0.4, 0.05, 0.1, 0.05, 0.4),
+    titleY = TRUE
+  )
+  subplot(subp, legend, nrows = 2, heights = c(0.93, 0.07), titleY = TRUE)
+} else {
+  # Determine why we can't plot
+  if (params$workflow_type != "wgs") {
+    message_text <- "This sample was processed using the amplicon workflow, which starts with pre-assembled consensus sequences. Coverage plots are not available for this workflow type."
+  } else if (!has_coverage) {
+    message_text <- "Not enough coverage to plot. Coverage data is insufficient or missing."
+  } else {
+    message_text <- "Amplicon coverage visualization requires both primer data and sufficient coverage depth."
+  }
+
+  HTML(paste(
+    "<div style='text-align: center; padding: 50px; background-color: #f8f9fa; border-radius: 8px; margin: 20px 0;'>",
+    "<h3 style='color: #6c757d;'>Amplicon Coverage Not Available</h3>",
+    "<p style='color: #6c757d;'>", message_text, "</p>",
+    "</div>"
+  ))
+}
+```
+
+##### {-}
+
+#### Nextclade Sars-Cov-2
+```{r nextclade_covid}
+
+if(!params$pathogen == "flu")
+{
+nc_data <- results_json$results$nextclade$data
+
+clade <- ifelse(!is.null(nc_data[["clade"]]) && length(nc_data[["clade"]]) > 0, nc_data[["clade"]][1], "NO")
+lineage <- ifelse(!is.null(nc_data[["Nextclade_pango"]]) && length(nc_data[["Nextclade_pango"]]) > 0, nc_data[["Nextclade_pango"]][1], "NO")
+tags$div(
+  class = "ncol3",
+  tags$div(
+    class = "c1",
+    infotext(clade, "clade")
+  ),
+  tags$div(
+    class = "c2",
+    infotext(lineage, "lineage")
+  )
+)
+}
+```
+
+```{r nextclade_quality_notice, results="asis"}
+if (!params$pathogen == "flu" && exists("nc_data") &&
+    nextclade_has_na_totals(nc_data)) {
+  HTML(paste0(
+    "<div style='padding: 12px 16px; margin: 16px 0; background-color: #fff3cd; border: 1px solid #ffc107; border-radius: 6px;'>",
+    "<strong>Limited alignment / QC data.</strong> ",
+    "Some Nextclade metrics could not be computed (often due to low coverage or poor sequence quality). ",
+    "Sections below may be empty or show &ldquo;not available&rdquo; where counts could not be determined.",
+    "</div>"
+  ))
+}
+```
+
+##### Score {.tabset .tabset-pills}
+
+```{r score_table_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+  nc_block <- results_json$results[["nextclade"]]
+  nc_err <- if (!is.null(nc_block)) nc_block[["errors"]] else NULL
+  err_txt <- NULL
+  if (!is.null(nc_err)) {
+    if (is.character(nc_err)) {
+      err_txt <- paste(nc_err, collapse = " ")
+    } else if (is.list(nc_err)) {
+      err_txt <- paste(as.character(unlist(nc_err)), collapse = " ")
+    }
+  }
+
+  nc_empty <- if (inherits(nc_data, "data.frame")) {
+    nrow(nc_data) == 0L
+  } else {
+    length(nc_data) == 0L
+  }
+  if (is.null(nc_data) || nc_empty) {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", "Nextclade failed"),
+      "</h2>"
+    ))
+  } else if (!is.null(err_txt) && nzchar(err_txt)) {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", err_txt),
+      "</h2>"
+    ))
+  } else {
+    dfx <- tryCatch(
+      build_nextclade_score_df(nc_data),
+      error = function(e) NULL
+    )
+    if (!is.null(dfx) && nrow(dfx) > 0) {
+      dt_table(add_sample_column(dfx, report_sample_name), escape = FALSE)
+    } else {
+      HTML(paste(
+        "<p style='color: #6c757d; margin-top: 1em;'>",
+        "Nextclade QC detail (per-category scores) is not present in the merged results ",
+        "(empty or missing <code>qc</code> block and no flat <code>qc_overall*</code> fields).",
+        "</p>"
+      ))
+    }
+  }
+}
+
+```
+
+##### Nextclade summary {.tabset .tabset-pills}
+
+```{r Nextclade_covid summary }
+if(!params$pathogen == "flu")
+{
+if(length(results_json$results$nextclade$data) > 0) {
+  nc_data <- results_json$results$nextclade$data
+}
+}
+```
+
+```{r summary_table_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+if(length(nc_data) > 0) {
+
+  nc1 <- nc_first_record(nc_data)
+  keys <- c(
+    "totalSubstitutions", "totalDeletions", "totalInsertions", "totalFrameShifts",
+    "totalMissing", "totalNonACGTNs", "totalPcrPrimerChanges",
+    "totalAminoacidSubstitutions", "totalAminoacidDeletions",
+    "totalAminoacidInsertions", "totalUnknownAa"
+  )
+  labels <- c(
+    "Total Substitutions", "Total Deletions", "Total Insertions", "Total FrameShifts",
+    "Total Missing", "Total Non ACGTNs", "Total PCR Primer Changes",
+    "Total Aminoacid Substitutions", "Total Aminoacid Deletions",
+    "Total Aminoacid Insertions", "Total Unknown AA"
+  )
+  tot_rows <- data.frame(
+    Category = labels,
+    Value = unname(vapply(keys, function(k) format_nc_display(nc1[[k]]), character(1))),
+    stringsAsFactors = FALSE
+  )
+
+  align_rows <- data.frame(
+    Category = c(
+      "Reference name", "Alignment score", "Coverage", "Divergence",
+      "Nearest node name"
+    ),
+    Value = c(
+      format_nc_display(nc1$refName),
+      format_nc_display(nc1$alignmentScore),
+      format_nc_display(nc1$coverage),
+      format_nc_display(nc1$divergence),
+      format_nc_display(nc1$nearestNodeName)
+    ),
+    stringsAsFactors = FALSE
+  )
+
+  htmltools::tagList(
+    dt_table(add_sample_column(tot_rows, report_sample_name), escape = FALSE),
+    htmltools::tags$h3(
+      "Alignment / sample",
+      style = "margin-top:1.5em;font-size:1em;font-weight:600;"
+    ),
+    dt_table(add_sample_column(align_rows, report_sample_name), escape = FALSE)
+  )
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+    tags$span(style="font-size: 0.55em;", "Nextclade failed"),
+    "</h2>"
+  ))
+}
+}
+```
+
+##### Mutations {.tabset .tabset-pills}
+###### Substitutions
+```{r substitutions_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+subs_data <- results_json$results$nextclade_substitutions$data
+if(!is.null(subs_data) && length(subs_data) > 0) {
+
+  dtx <- add_sample_column(drop_seqname_col(as.data.frame(subs_data)), report_sample_name)
+  DT::datatable(
+    dtx,
+    rownames = FALSE,
+    options = list(
+      columnDefs = list(
+        list(
+          className = 'dt-center',
+          targets = "_all"
+        )
+      )
+    )
+  )
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+    tags$span(style="font-size: 0.55em;", "No substitutions detected."),
+    "</h2>"
+  ))
+}
+}
+```
+
+###### Deletions
+```{r deletions_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+dels_data <- results_json$results$nextclade_deletions$data
+if(!is.null(dels_data) && length(dels_data) > 0) {
+
+  dtx <- add_sample_column(drop_seqname_col(as.data.frame(dels_data)), report_sample_name)
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+    tags$span(style="font-size: 0.55em;", "No deletions detected."),
+    "</h2>"
+  ))
+}
+}
+```
+
+###### Insertions
+```{r insertions_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+ins_data <- results_json$results$nextclade_insertions$data
+if(!is.null(ins_data) && length(ins_data) > 0) {
+
+  dtx <- add_sample_column(drop_seqname_col(as.data.frame(ins_data)), report_sample_name)
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+    tags$span(style="font-size: 0.55em;", "No insertions detected."),
+    "</h2>"
+  ))
+}
+}
+```
+
+###### Missing
+```{r missing, results="asis"}
+if(!params$pathogen == "flu")
+{
+miss_data <- results_json$results$nextclade_missing$data
+if(!is.null(miss_data) && length(miss_data) > 0) {
+
+  dtx <- add_sample_column(drop_seqname_col(as.data.frame(miss_data)), report_sample_name)
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+    tags$span(style="font-size: 0.55em;", "No missing detected."),
+    "</h2>"
+  ))
+}
+}
+```
+
+###### AA substitutions
+```{r aa_substitutions_covid, results="asis"}
+if (!params$pathogen == "flu") {
+  aa_sub <- results_json$results[["nextclade_aaSubstitutions"]]
+  aa_sub <- if (!is.null(aa_sub)) aa_sub$data else NULL
+  if (!is.null(aa_sub) && length(aa_sub) > 0) {
+    dtx <- add_sample_column(drop_seqname_col(as.data.frame(aa_sub)), report_sample_name)
+    dt_table(dtx)
+  } else {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style = "font-size: 0.55em;", "No amino-acid substitutions detected."),
+      "</h2>"
+    ))
+  }
+}
+```
+
+###### AA deletions
+```{r aa_deletions_covid, results="asis"}
+if (!params$pathogen == "flu") {
+  aa_del <- results_json$results[["nextclade_aaDeletions"]]
+  aa_del <- if (!is.null(aa_del)) aa_del$data else NULL
+  if (!is.null(aa_del) && length(aa_del) > 0) {
+    dtx <- add_sample_column(drop_seqname_col(as.data.frame(aa_del)), report_sample_name)
+    dt_table(dtx)
+  } else {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style = "font-size: 0.55em;", "No amino-acid deletions detected."),
+      "</h2>"
+    ))
+  }
+}
+```
+
+###### AA insertions
+```{r aa_insertions_covid, results="asis"}
+if (!params$pathogen == "flu") {
+  aa_ins <- results_json$results[["nextclade_aaInsertions"]]
+  aa_ins <- if (!is.null(aa_ins)) aa_ins$data else NULL
+  if (!is.null(aa_ins) && length(aa_ins) > 0) {
+    dtx <- add_sample_column(drop_seqname_col(as.data.frame(aa_ins)), report_sample_name)
+    dt_table(dtx)
+  } else {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style = "font-size: 0.55em;", "No amino-acid insertions detected."),
+      "</h2>"
+    ))
+  }
+}
+```
+
+###### nonACGTNs
+```{r nonacgtns_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+  nc1 <- nc_first_record(nc_data)
+  dt_n <- nextclade_nested_list_df(nc1$nonACGTNs)
+  if (!is.null(dt_n)) {
+    dt_table(add_sample_column(drop_seqname_col(dt_n), report_sample_name))
+  } else {
+  tn <- nc_data$totalNonACGTNs
+  if (safe_gt_zero(tn)) {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", paste("Total nonACGTNs:", tn)),
+      "</h2>"
+    ))
+  } else if (is_unusable_numeric_metric(tn)) {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", "NonACGTN count not available (data quality too low or alignment inconclusive)."),
+      "</h2>"
+    ))
+  } else {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", "No nonACGTNs detected."),
+      "</h2>"
+    ))
+  }
+  }
+}
+```
+
+###### Frameshifts
+```{r frameshifts_covid, results="asis"}
+if(!params$pathogen == "flu")
+{
+  nc1 <- nc_first_record(nc_data)
+  dt_f <- nextclade_nested_list_df(nc1$frameShifts)
+  if (!is.null(dt_f)) {
+    dt_table(add_sample_column(drop_seqname_col(dt_f), report_sample_name))
+  } else {
+  tf <- nc_data$totalFrameShifts
+  if (safe_gt_zero(tf)) {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", paste("Total frameShifts:", tf)),
+      "</h2>"
+    ))
+  } else if (is_unusable_numeric_metric(tf)) {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", "Frameshift count not available (data quality too low or alignment inconclusive)."),
+      "</h2>"
+    ))
+  } else {
+    HTML(paste(
+      "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>",
+      tags$span(style="font-size: 0.55em;", "No frameShifts detected."),
+      "</h2>"
+    ))
+  }
+  }
+}
+```
+
+##### {-}
+
+#### Pangolin
+```{r Pangolin1}
+pg_block <- results_json$results[["pangolin"]]
+pg_raw <- if (!is.null(pg_block)) pg_block$data else NULL
+pgr <- pangolin_first_record(pg_raw)
+lineage_val <- if (!is.null(pgr) && !is.null(pgr$lineage)) {
+  as.character(pgr$lineage)
+} else {
+  "N/A"
+}
+if (!nzchar(lineage_val)) lineage_val <- "N/A"
+tags$div(
+  class = "ncol3",
+  tags$div(
+    class = "c2",
+    infotext(lineage_val, "lineage")
+  )
+)
+```
+
+
+```{r pangolin_summary_table, results="asis"}
+
+pg_block <- results_json$results[["pangolin"]]
+pg_raw <- if (!is.null(pg_block)) pg_block$data else NULL
+pg <- pangolin_first_record(pg_raw)
+
+if (!is.null(pg)) {
+  dfx <- data.frame(
+    Category = character(),
+    Value = character(),
+    stringsAsFactors = FALSE
+  )
+  dfx <- rbind(dfx, data.frame(
+    Category = "QC status",
+    Value = as.character(pg$qc_status %||% ""),
+    stringsAsFactors = FALSE
+  ))
+  dfx <- rbind(dfx, data.frame(
+    Category = "QC notes",
+    Value = as.character(pg$qc_notes %||% ""),
+    stringsAsFactors = FALSE
+  ))
+  note_v <- as.character(pg$note %||% "")
+  if (nzchar(note_v)) {
+    dfx <- rbind(dfx, data.frame(
+      Category = "Note",
+      Value = note_v,
+      stringsAsFactors = FALSE
+    ))
+  }
+  sc <- as.character(pg$scorpio_call %||% "")
+  if (nzchar(sc)) {
+    dfx <- rbind(dfx, data.frame(
+      Category = "Scorpio call",
+      Value = sc,
+      stringsAsFactors = FALSE
+    ))
+    dfx <- rbind(dfx, data.frame(
+      Category = "Scorpio support",
+      Value = as.character(pg$scorpio_support %||% ""),
+      stringsAsFactors = FALSE
+    ))
+    dfx <- rbind(dfx, data.frame(
+      Category = "Scorpio conflict",
+      Value = as.character(pg$scorpio_conflict %||% ""),
+      stringsAsFactors = FALSE
+    ))
+    dfx <- rbind(dfx, data.frame(
+      Category = "Scorpio notes",
+      Value = as.character(pg$scorpio_notes %||% ""),
+      stringsAsFactors = FALSE
+    ))
+  } else {
+    dfx <- rbind(dfx, data.frame(
+      Category = "Scorpio",
+      Value = "Scorpio step skipped or no call in results.",
+      stringsAsFactors = FALSE
+    ))
+  }
+  dt_table(dfx, escape = FALSE)
+} else {
+  cat("Pangolin results not available.")
+}
+
+```
+
+#### QC
+```{r check_fastqc_availability}
+# For amplicon workflow, we don't have raw reads, so no FastQC data
+fastqc_extra <- NULL
+if (!is.null(results_json$extra) && !is.null(results_json$extra$fastqc)) {
+  fastqc_extra <- results_json$extra$fastqc$data
+}
+has_fastqc_file <- params$workflow_type == "wgs" &&
+  !is.null(params$fastqc) &&
+  params$fastqc != "" &&
+  file.exists(params$fastqc) &&
+  file.size(params$fastqc) > 0
+has_fastqc_embedded <- params$workflow_type == "wgs" &&
+  !is.null(fastqc_extra) &&
+  length(fastqc_extra) > 0
+```
+```{r load_fastqc_data}
+fastqc_data <- NULL
+if (has_fastqc_file) {
+  fastqc_data <- try({
+    fastqc_json <- jsonlite::fromJSON(params$fastqc)
+    fastqc_json$fastqc$data
+  }, silent = TRUE)
+  if (inherits(fastqc_data, "try-error")) {
+    fastqc_data <- NULL
+  }
+}
+if (is.null(fastqc_data) && has_fastqc_embedded) {
+  fastqc_data <- fastqc_extra
+}
+has_fastqc <- !is.null(fastqc_data) && length(fastqc_data) > 0
+```
+
+```{r helper_functions}
+# Helper to convert single record to data frame
+ensure_dataframe <- function(data) {
+  if(is.null(data)) return(NULL)
+  
+  # If it's already a data frame, return it
+  if(is.data.frame(data)) return(data)
+  
+  # If it's a named list (single record), convert to data frame
+  if(is.list(data) && !is.null(names(data))) {
+    tryCatch({
+      as.data.frame(data, stringsAsFactors = FALSE)
+    }, error = function(e) NULL)
+  } else {
+    NULL
+  }
+}
+
+# NEW: Convert range strings to numeric midpoints
+convert_length_ranges <- function(data) {
+  if(is.null(data)) return(NULL)
+  if(!is.data.frame(data)) return(NULL)
+  if(!"Length" %in% names(data)) return(NULL)
+  
+  # Check if Length column contains ranges (strings like "0-99")
+  if(is.character(data$Length) && any(grepl("-", data$Length))) {
+    # Convert ranges to midpoints
+    data$Length_Original <- data$Length  # Keep original for hover text
+    data$Length <- sapply(data$Length, function(range_str) {
+      parts <- as.numeric(strsplit(range_str, "-")[[1]])
+      if(length(parts) == 2) {
+        mean(parts)  # Use midpoint
+      } else {
+        NA
+      }
+    })
+  }
+  
+  return(data)
+}
+
+# Helper function that's completely safe
+is_valid_for_plotting <- function(data) {
+  if(is.null(data)) return(FALSE)
+  if(!is.data.frame(data)) return(FALSE)
+  
+  # Try to get nrow safely
+  n <- tryCatch(nrow(data), error = function(e) 0)
+  if(is.null(n)) return(FALSE)
+  if(is.na(n)) return(FALSE)
+  if(n <= 0) return(FALSE)
+  
+  return(TRUE)
+}
+```
+
+##### Read length distribution
+```{r mean_length_plot, fig.show='hold', fig.height=3.5}
+if(has_fastqc && !is.null(fastqc_data) && length(fastqc_data) > 0) {
+  
+  # Safely extract read data and ensure it's a data frame
+  reads_length_1 <- tryCatch({
+    if(!is.null(fastqc_data$read_1)) {
+      raw_data <- fastqc_data$read_1$sequence_length_distribution
+      df <- ensure_dataframe(raw_data)
+      convert_length_ranges(df)  # Convert ranges to numbers
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  reads_length_2 <- tryCatch({
+    if(!is.null(fastqc_data$read_2)) {
+      raw_data <- fastqc_data$read_2$sequence_length_distribution
+      df <- ensure_dataframe(raw_data)
+      convert_length_ranges(df)  # Convert ranges to numbers
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  # Use our bulletproof helper function
+  can_plot_1 <- is_valid_for_plotting(reads_length_1)
+  can_plot_2 <- is_valid_for_plotting(reads_length_2)
+  
+  # Collect plots to render
+  plots_to_show <- list()
+  
+  if(can_plot_1) {
+    # Check if single point (uniform length) or multiple
+    plot_mode <- if(nrow(reads_length_1) == 1) "markers" else "lines+markers"
+    
+    # Check if we have original range strings
+    hover_text <- if("Length_Original" %in% names(reads_length_1)) {
+      sprintf("Range: %s<br>Count: %s", reads_length_1$Length_Original, reads_length_1$Count)
+    } else {
+      sprintf("Length: %d bp<br>Count: %s", reads_length_1$Length, reads_length_1$Count)
+    }
+    
+    p1 <- plot_ly(as_tibble(reads_length_1), 
+                  x = ~Length, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p1 <- p1 %>% layout(
+      title = "Mean length distribution (Read 1)",
+      xaxis = list(title = "Sequence Length (bp)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point
+    if(nrow(reads_length_1) == 1) {
+      p1 <- p1 %>% add_annotations(
+        x = reads_length_1$Length[1],
+        y = reads_length_1$Count[1],
+        text = sprintf("All reads: %d bp", reads_length_1$Length[1]),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p1
+  }
+  
+  if(can_plot_2) {
+    # Check if single point (uniform length) or multiple
+    plot_mode <- if(nrow(reads_length_2) == 1) "markers" else "lines+markers"
+    
+    # Check if we have original range strings
+    hover_text <- if("Length_Original" %in% names(reads_length_2)) {
+      sprintf("Range: %s<br>Count: %s", reads_length_2$Length_Original, reads_length_2$Count)
+    } else {
+      sprintf("Length: %d bp<br>Count: %s", reads_length_2$Length, reads_length_2$Count)
+    }
+    
+    p2 <- plot_ly(as_tibble(reads_length_2), 
+                  x = ~Length, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p2 <- p2 %>% layout(
+      title = "Mean length distribution (Read 2)",
+      xaxis = list(title = "Sequence Length (bp)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point
+    if(nrow(reads_length_2) == 1) {
+      p2 <- p2 %>% add_annotations(
+        x = reads_length_2$Length[1],
+        y = reads_length_2$Count[1],
+        text = sprintf("All reads: %d bp", reads_length_2$Length[1]),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p2
+  }
+  
+  # Render all plots using htmltools
+  if(length(plots_to_show) > 0) {
+    htmltools::tagList(plots_to_show)
+  } else {
+    HTML(paste(
+      "<div style='text-align: center; padding: 30px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<p style='color: #6c757d;'>Length distribution data not available.</p>",
+      "</div>"
+    ))
+  }
+  
+} else {
+  # No FastQC data available
+  if (params$workflow_type == "amplicon") {
+    HTML(paste(
+      "<div style='text-align: center; padding: 50px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<h4 style='color: #6c757d;'>QC Metrics Not Available for Amplicon Workflow</h4>",
+      "<p style='color: #6c757d;'>The amplicon workflow starts with pre-assembled consensus sequences,<br>",
+      "so read-level quality metrics (FastQC) are not applicable.</p>",
+      "</div>"
+    ))
+  } else {
+    HTML(paste(
+      "<div style='text-align: center; padding: 50px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<h4 style='color: #6c757d;'>QC Data Not Available</h4>",
+      "<p style='color: #6c757d;'>FastQC quality control data could not be loaded or is missing.</p>",
+      "</div>"
+    ))
+  }
+}
+```
+##### Mean read quality distribution
+```{r mean_quality_plot, fig.show='hold', fig.height=3.5}
+if(has_fastqc && !is.null(fastqc_data) && length(fastqc_data) > 0) {
+  
+  # Safely extract read data - Quality scores are already numeric!
+  reads_quality_1 <- tryCatch({
+    if(!is.null(fastqc_data$read_1) && !is.null(fastqc_data$read_1$sequence_quality_scores)) {
+      raw_data <- fastqc_data$read_1$sequence_quality_scores
+      ensure_dataframe(raw_data)  # No conversion needed - Quality is already numeric!
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  reads_quality_2 <- tryCatch({
+    if(!is.null(fastqc_data$read_2) && !is.null(fastqc_data$read_2$sequence_quality_scores)) {
+      raw_data <- fastqc_data$read_2$sequence_quality_scores
+      ensure_dataframe(raw_data)  # No conversion needed - Quality is already numeric!
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  # Use our bulletproof helper function
+  can_plot_1 <- is_valid_for_plotting(reads_quality_1)
+  can_plot_2 <- is_valid_for_plotting(reads_quality_2)
+  
+  # Collect plots to render
+  plots_to_show <- list()
+  
+  if(can_plot_1) {
+    # Check if single point or multiple
+    plot_mode <- if(nrow(reads_quality_1) == 1) "markers" else "lines+markers"
+    
+    # Create hover text
+    hover_text <- sprintf("Quality: %d<br>Count: %s", 
+                          reads_quality_1$Quality, 
+                          reads_quality_1$Count)
+    
+    p1 <- plot_ly(as_tibble(reads_quality_1), 
+                  x = ~Quality, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p1 <- p1 %>% layout(
+      title = "Mean quality per read (Read 1)",
+      xaxis = list(title = "Mean Sequence Quality (Phred Score)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point (like uniform quality)
+    if(nrow(reads_quality_1) == 1) {
+      p1 <- p1 %>% add_annotations(
+        x = reads_quality_1$Quality[1],
+        y = reads_quality_1$Count[1],
+        text = sprintf("Quality: %d", round(reads_quality_1$Quality[1])),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p1
+  }
+  
+  if(can_plot_2) {
+    # Check if single point or multiple
+    plot_mode <- if(nrow(reads_quality_2) == 1) "markers" else "lines+markers"
+    
+    # Create hover text
+    hover_text <- sprintf("Quality: %d<br>Count: %s", 
+                          reads_quality_2$Quality, 
+                          reads_quality_2$Count)
+    
+    p2 <- plot_ly(as_tibble(reads_quality_2), 
+                  x = ~Quality, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p2 <- p2 %>% layout(
+      title = "Mean quality per read (Read 2)",
+      xaxis = list(title = "Mean Sequence Quality (Phred Score)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point
+    if(nrow(reads_quality_2) == 1) {
+      p2 <- p2 %>% add_annotations(
+        x = reads_quality_2$Quality[1],
+        y = reads_quality_2$Count[1],
+        text = sprintf("Quality: %d", round(reads_quality_2$Quality[1])),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p2
+  }
+  
+  # Render all plots using htmltools
+  if(length(plots_to_show) > 0) {
+    htmltools::tagList(plots_to_show)
+  } else {
+    HTML(paste(
+      "<div style='text-align: center; padding: 30px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<p style='color: #6c757d;'>Quality score distribution data not available.</p>",
+      "</div>"
+    ))
+  }
+  
+} else {
+  # No FastQC data
+  cat("")
+}
+```
+
+#### Tool information
+
+```{r tool_info, eval=TRUE, comment=''}
+
+#get all tool names
+tools_vec = results_json$results %>%
+  names() %>%
+  sort() # sort alphabetically
+
+# create table
+tool_tbl = data.frame("Tool" = tools_vec,
+                   "Version" = NA,
+                   row.names = tools_vec)
+
+# add data for tools that have results
+for(i in intersect(tools_vec, names(results_json$results))){
+  tool_tbl[i, "Version"] = results_json$results[[i]]$version[1]
+}
+
+knitr::kable(tool_tbl, escape = FALSE, row.names = FALSE)
+```
+
+
+
+### {-}

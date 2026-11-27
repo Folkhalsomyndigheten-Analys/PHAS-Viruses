@@ -1,0 +1,556 @@
+---
+title: ""
+pagetitle: "PHAS-Viruses report"
+output: 
+  html_document:
+    css: "./styles.css"
+params:
+  pipeline_version: ""
+  results_json: ""
+  annotation: ""
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.width=9.5)
+
+library(tidyverse)
+library(shiny)
+library(plotly)
+# library(sitools)
+# library(DT)
+# kableExtra
+source("functions.R")
+
+# datatable settings and functions
+dt_class <- "compact hover"
+options(
+  DT.options = list(
+    dom = 't', # only show search box and table
+    pageLength = -1
+  )
+)
+dt_table <- function(df, escape = TRUE) {
+  DT::datatable(
+    df, 
+    class = dt_class, 
+    rownames = FALSE,
+    escape = escape,
+    options = list(
+      columnDefs = list(
+        list(
+          #orderable=FALSE, 
+          #targets=0:(ncol(df)-1)
+          className = 'dt-center',
+          defaultContent = "-",
+          targets = "_all" 
+        )
+      )
+    )
+  )
+}
+
+# infotext function
+infotext <- function(big_text, small_text) {
+  tags$div(
+    class = 'infotext',
+    tags$span(big_text, style = "font-size: 2em;"), 
+    small_text
+  )
+}
+add_space <- function(text, before = 2, after = 0) {
+  spaces_b <- paste(rep("&#160;", before), collapse = "")
+  spaces_a <- paste(rep("&#160;", after), collapse = "")
+  paste0(spaces_b, text, spaces_a)
+}
+```
+
+```{r}
+# read data
+results <- jsonlite::fromJSON(params$results_json)
+```
+
+<hr>
+```{r header}
+tags$div(
+  HTML(paste(
+    "<h1 style='margin-top: 1em; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-weight: bold;", results$Sample_Name), 
+    tags$span(style="font-size: 0.55em;", "NGS virus results"), 
+    "</h1>"
+  ))
+)
+```
+
+<div class="overviewtable">
+```{r overview_table}
+overview_df <- tibble::tribble(
+  ~x, ~y,
+  "Analysis date:", 
+  ifelse(
+    !is.null(results$Additional_Results$nextclade$data$timestamp), 
+    as.character(as.POSIXct(results$Additional_Results$nextclade$data$timestamp, origin="1970-01-01" )),
+    as.character(as.POSIXct(Sys.Date(), origin="1970-01-01" )) 
+  ),
+  "Pipeline version:", params$pipeline_version,
+  "Sample ID:", results$Sample_ID,
+  #"Assembly reference:", results$QC$Reference_File,
+  #"Primers: ", results$QC$Primers_File,
+  "Sequencing Quality Score", as.character(round(results$QC$Sequencing_Quality_Score, 2)),
+  "Library Quality Score", as.character(round(results$QC$Library_Quality_Score, 2))
+)
+knitr::kable(overview_df, format = "html", col.names = NULL)
+```
+</div>
+
+### {.tabset}
+
+#### Amplicon coverage
+```{r}
+cov <- results$Additional_Results$depth$data %>% 
+  as_tibble()
+
+primers <- results$Additional_Results$primers %>% 
+  as_tibble() %>% 
+  select(2:4) %>% 
+  mutate(
+    primer_pair = stringr::str_remove_all(name, "_LEFT|_RIGHT|_L|_R"), 
+    primer_no = stringr::str_extract_all(name, "_\\d+") %>% stringr::str_remove_all("_") %>% as.numeric(),
+    pool = case_when(primer_no %% 2 == 0 ~ 2, TRUE ~ 1)
+  ) %>% 
+  arrange(name)
+
+annotation <- params$annotation %>% 
+  readr::read_delim(delim = "\t", col_names = FALSE, show_col_types = FALSE) %>% 
+  select(
+    reference = X1, 
+    start = X2, 
+    end = X3, 
+    name = X4, 
+    score = X5,
+    strand = X6
+  )
+```
+
+```{r amplicons}
+if(nrow(cov)>0) {
+  amplicons <- compute_amplicon_data(primers, cov)
+  amp1 <- amplicons %>% 
+    filter(pool == 1)
+  amp2 <- amplicons %>% 
+    filter(pool == 2)
+}
+```
+
+```{r pools}
+if(nrow(cov)>0) {
+  red_4_colors <- c("#cccccc", "#fec44f", "#d95f0e", "#993404")
+  pool_1 <- compute_pool_data(amp1, cov, 1, red_4_colors)
+  pool_2 <- compute_pool_data(amp2, cov, 2, red_4_colors)
+}
+```
+
+```{r plots, fig.height=3.5}
+if(nrow(cov)>0) {
+  fig1 <- plot_annotation(annotation, max(cov$position))
+  fig2 <- plot_amplicon_coverage(amp1, red_4_colors)
+  fig3 <- plot_amplicon_coverage(amp2, red_4_colors)
+  fig4 <- plot_pool_coverage(pool_1)
+  fig5 <- plot_pool_coverage(pool_2, neg = TRUE, pool = 2)
+  legend <- plot_legend(levels(amp1$cov_grouped), red_4_colors)
+}
+
+```
+
+##### Genome coverage by amplicon pool
+```{r, fig.height=3.5}
+if(nrow(cov)>0) {
+  subp <- subplot(fig4, fig2, fig1, fig3, fig5, 
+        nrows = 5, shareX = TRUE, 
+        heights = c(0.4,0.05, 0.1, 0.05, 0.4), 
+        titleY = TRUE)
+  subplot(subp, legend, nrows = 2, heights = c(0.93, 0.07), titleY = TRUE)
+} else {
+    HTML(paste(
+    "<h3 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "Not enough coverage to plot."), 
+    "</h3>"
+  ))
+}
+
+```
+
+#### Nextclade
+```{r}
+nc_data <- results$Additional_Results$nextclade$data$results
+clade <- ifelse(!is.null(nc_data$clade), nc_data$clade, "NO")
+lineage <- ifelse(!is.null(nc_data$customNodeAttributes$Nextclade_pango), nc_data$customNodeAttributes$Nextclade_pango, "NO")     
+tags$div(
+  class = "ncol3", 
+  tags$div(
+    class = "c1", 
+    infotext(clade, "clade")
+  ), 
+  tags$div(
+    class = "c2", 
+    infotext(lineage, "lineage")
+  )
+)
+```
+
+
+##### Score {.tabset .tabset-pills}
+
+```{r score_table, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results) > 0) {
+  nc_qc <- results$Additional_Results$nextclade$data$results$qc
+
+  dfx = data.frame(
+    "Category" = "Overall",
+    "Score" = round(nc_qc$overallScore,2),
+    "Status" = nc_qc$overallStatus
+  )
+
+  dfx[nrow(dfx) + 1,] <- c("Missing data", 
+                            round(nc_qc$missingData$score), 
+                            nc_qc$missingData$status)
+  dfx[nrow(dfx) + 1,] <- c("Mixed sites", 
+                            round(nc_qc$mixedSites$score), 
+                            nc_qc$mixedSites$status)
+  dfx[nrow(dfx) + 1,] <- c("Private mutations", 
+                            round(nc_qc$privateMutations$score), 
+                            nc_qc$privateMutations$status)
+  dfx[nrow(dfx) + 1,] <- c("SNP clusters", 
+                            round(nc_qc$snpClusters$score), 
+                            nc_qc$snpClusters$status)
+  dfx[nrow(dfx) + 1,] <- c("Frame shifts", 
+                            round(nc_qc$frameShifts$score), 
+                            nc_qc$frameShifts$status)
+  dfx[nrow(dfx) + 1,] <- c("Stop codons", 
+                            round(nc_qc$stopCodons$score), 
+                            nc_qc$stopCodons$status)
+
+  dt_table(dfx, escape= FALSE)
+} else if (length(results$Additional_Results$nextclade$data$errors) > 0) {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", results$Additional_Results$nextclade$data$errors$errors), 
+    "</h2>"
+  ))
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "Nextclade failed"), 
+    "</h2>"
+  ))
+}
+
+
+```
+
+##### Nextclade summary {.tabset .tabset-pills}
+
+```{r summary_table, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results) > 0) {
+  nc_data <- results$Additional_Results$nextclade$data$results
+  dfx = data.frame(
+    "Category" = "Total Substitutions",
+    "Value" = nc_data$totalSubstitutions
+  )
+
+  dfx[nrow(dfx) + 1,] <- c("Total Deletions", nc_data$totalDeletions)
+  dfx[nrow(dfx) + 1,] <- c("Total Insertions", nc_data$totalInsertions)
+  dfx[nrow(dfx) + 1,] <- c("Total FrameShifts", nc_data$totalFrameShifts)
+  dfx[nrow(dfx) + 1,] <- c("Total Missing", nc_data$totalMissing)
+  dfx[nrow(dfx) + 1,] <- c("Total Non ACGTNs", nc_data$totalNonACGTNs)
+  dfx[nrow(dfx) + 1,] <- c("Total PCR Primer Changes", nc_data$totalPcrPrimerChanges)
+  dfx[nrow(dfx) + 1,] <- c("Total Aminoacid Substitutions", nc_data$totalAminoacidSubstitutions)
+  dfx[nrow(dfx) + 1,] <- c("Total Aminoacid Deletions", nc_data$totalAminoacidDeletions)
+  dfx[nrow(dfx) + 1,] <- c("Total Aminoacid Insertions", nc_data$totalAminoacidInsertions)
+  dfx[nrow(dfx) + 1,] <- c("Total Unknown AA", nc_data$totalUnknownAa)
+
+  dt_table(dfx, escape= FALSE)
+} else if (length(results$Additional_Results$nextclade$data$errors) > 0) {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", results$Additional_Results$nextclade$data$errors$errors), 
+    "</h2>"
+  ))
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "Nextclade failed"), 
+    "</h2>"
+  ))
+}
+```
+
+##### Mutations 
+##### Substitutions {.tabset .tabset-pills}
+```{r substitutions, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results$substitutions[[1]]) > 0) {
+
+  dtx <- results$Additional_Results$nextclade$data$results$substitutions[[1]]
+  dtx <- tidyr::unnest(dtx, aaSubstitutions)
+  dtx$codonNucRange_begin <- dtx$codonNucRange$begin
+  dtx$codonNucRange_end <- dtx$codonNucRange$end
+  dtx$contextNucRange_begin <- dtx$contextNucRange$begin
+  dtx$contextNucRange_end <- dtx$contextNucRange$end
+
+  dtx$codonNucRange <- NULL
+  dtx$contextNucRange <- NULL
+  dtx$aaDeletions <- NULL
+  #colnames(dtx) <- c("Reference", "Position", "Alternate")
+  DT::datatable(
+    dtx, 
+    #class = dt_class, 
+    rownames = FALSE,
+    #escape = escape,
+    options = list(
+      columnDefs = list(
+        list(
+          className = 'dt-center',
+          targets = "_all" #orderable=FALSE#, 
+          #targets=0:(ncol(df)-1)
+        )
+      )
+    )
+  )
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No substitutions detected."), 
+    "</h2>"
+  ))
+}
+```
+
+##### Deletions {.tabset .tabset-pills}
+```{r deletions, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results$deletions[[1]]) > 0) {
+
+  dtx <- results$Additional_Results$nextclade$data$results$deletions[[1]]
+  dtx <- tidyr::unnest(dtx, aaDeletions)
+  dtx$codonNucRange_begin <- dtx$codonNucRange$begin
+  dtx$codonNucRange_end <- dtx$codonNucRange$end
+  dtx$contextNucRange_begin <- dtx$contextNucRange$begin
+  dtx$contextNucRange_end <- dtx$contextNucRange$end
+
+  dtx$codonNucRange <- NULL
+  dtx$contextNucRange <- NULL
+  dtx$aaSubstitutions  <- NULL
+  #colnames(dtx) <- c("Start Position", "Length")
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No deletions detected."), 
+    "</h2>"
+  ))
+}
+```
+
+##### Insertions {.tabset .tabset-pills}
+```{r insertions, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results$insertions[[1]]) > 0) {
+
+  dtx <- results$Additional_Results$nextclade$data$results$insertions[[1]]
+  #colnames(dtx) <- c("Start Position", "Length")
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No insertions detected."), 
+    "</h2>"
+  ))
+}
+```
+
+##### Missing {.tabset .tabset-pills}
+```{r missing, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results$missing[[1]]) > 0) {
+
+  dtx <- results$Additional_Results$nextclade$data$results$missing[[1]]
+  #colnames(dtx) <- c("Begin", "End", "Character")
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No missing detected."), 
+    "</h2>"
+  ))
+}
+```
+
+##### nonACGTNs {.tabset .tabset-pills}
+```{r nonacgtns, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results$nonACGTNs[[1]]) > 0) {
+
+  dtx <- results$Additional_Results$nextclade$data$results$nonACGTNs[[1]]
+  #colnames(dtx) <- c("Start Position", "Length")
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No nonACGTNs detected."), 
+    "</h2>"
+  ))
+}
+```
+
+##### Frameshifts {.tabset .tabset-pills}
+```{r frameshifts, results="asis"}
+if(length(results$Additional_Results$nextclade$data$results$frameShifts[[1]]) > 0) {
+
+  dtx <- results$Additional_Results$nextclade$data$results$frameShifts[[1]]
+  #colnames(dtx) <- c("Start Position", "Length")
+  dt_table(dtx)
+
+} else {
+  HTML(paste(
+    "<h2 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No frameShifts detected."), 
+    "</h2>"
+  ))
+}
+```
+
+
+
+#### Pangolin  {.tabset .tabset-pills}
+```{r}
+tags$div(
+  class = "ncol3", 
+  tags$div(
+    class = "c2", 
+    infotext(results$Additional_Results$pangolin$data$lineage, "lineage")
+  )
+)
+```
+
+
+```{r pangolin_summary_table, results="asis"}
+
+pg_data <- results$Additional_Results$pangolin$data
+
+if(!is.null(pg_data$scorpio_call)) {
+  dfx = data.frame(
+    "Category" = "Scorpio call",
+    "Value" = pg_data$scorpio_call
+  )
+  dfx[nrow(dfx) + 1,] <- c("Scorpio Support", pg_data$scorpio_support)
+  dfx[nrow(dfx) + 1,] <- c("Scorpio conflict", pg_data$scorpio_conflict)
+  dfx[nrow(dfx) + 1,] <- c("Notes", pg_data$scorpio_notes)
+  dt_table(dfx, escape= FALSE)
+} else {
+  cat("Scorpio step in Pangolin was skipped. No results available.")
+}
+
+```
+
+
+####  QC
+
+##### Read length distribution 
+
+```{r mean_length_plot, fig.show='hold', fig.height=3.5}
+reads_length_1 <- results$Additional_Results$reads_data$reads_length_1
+reads_length_2 <- results$Additional_Results$reads_data$reads_length_2
+
+p1 <- plot_ly(reads_length_1, x = ~Length, y = ~Count, type = 'scatter', mode = 'lines',
+        line = list(
+          #color = 'rgb(205, 12, 24)', 
+        width = 4)) 
+
+p1 <- p1 %>% layout(title = "Mean length distribution (Reads file 1)",
+         xaxis = list(title = "Sequence Length (bp)", categoryarray = names, categoryorder = "array"),
+         yaxis = list (title = "Counts"))
+
+p2 <- NULL
+
+if(!is.null(reads_length_2)) {
+  p1 <- NULL
+  #p2 <- plot_ly(reads_length_2, x = ~Length, y = ~Count, type = 'scatter', mode = 'lines',
+  #      line = list(
+          #color = 'rgb(205, 12, 24)', 
+  #      width = 4)) 
+
+  #p2 <- p2 %>% layout(title = "Mean length distribution (Reads file 2)",
+  #       xaxis = list(title = "Sequence Length (bp)", categoryarray = names, categoryorder = "array"),
+  #       yaxis = list (title = "Counts"))
+         
+}
+
+#if(!is.null(p2)){
+#  plotly::subplot(p1, p2, nrows = 1, margin = 0.7, shareX=T, shareY=T, titleX=FALSE, titleY=FALSE)
+#  #p1
+  #p2
+#} else {
+#  p1
+#}
+if(is.null(p1) && is.null(p2)) {
+  HTML(paste(
+    "<h3 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No plots for paired end samples."), 
+    "</h3>"
+  ))
+} else {
+  p1
+}
+```
+  
+##### Mean read quality distribution
+
+```{r mean_quality_plot, fig.show='hold', fig.height=3.5}
+reads_quality_1 <- results$Additional_Results$reads_data$reads_quality_1
+reads_quality_2 <- results$Additional_Results$reads_data$reads_quality_2
+
+p1 <- plot_ly(reads_quality_1, x = ~Quality, y = ~Count, type = 'scatter', mode = 'lines',
+        line = list(
+          #color = 'rgb(205, 12, 24)', 
+        width = 4)) 
+
+p1 <- p1 %>% layout(title = "Mean quality per read (Reads file 1)",
+         xaxis = list(title = "Mean Sequence Quality (Phread Score)"),
+         yaxis = list (title = "Counts"))
+
+p2 <- NULL
+
+if(!is.null(reads_quality_2)) {
+ p1 <- NULL
+  #p2 <- plot_ly(reads_quality_2, x = ~Quality, y = ~Count, type = 'scatter', mode = 'lines',
+   #     line = list(
+          #color = 'rgb(205, 12, 24)', 
+   #     width = 4)) 
+
+  #p2 <- p2 %>% layout(title = "Mean quality per read (Reads file 2)",
+  #       xaxis = list(title = "Mean Sequence Quality (Phread Score)"),
+  #       yaxis = list (title = "Counts"))
+         
+}
+if(is.null(p1) && is.null(p2)) {
+  HTML(paste(
+    "<h3 style='margin-top: 90px; margin-bottom: 0.5em;'>", 
+    tags$span(style="font-size: 0.55em;", "No plots for paired end samples."), 
+    "</h3>"
+  ))
+} else {
+  p1
+}
+
+
+```
+
+#### Tool information
+```{r, results='asis'}
+tool_tbl <- tribble(
+  ~tool, ~version,
+  "Nextclade", add_space(results$Additional_Results$nextclade$version),
+  "Pangolin", add_space(results$Additional_Results$pangolin$version)
+)
+knitr::kable(tool_tbl, escape = FALSE)
+```

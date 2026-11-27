@@ -1,0 +1,18 @@
+# nextflow stuff
+.nextflow/
+.nextflow.log*
+work/*
+results/*
+test/*
+.venv/*
+slurm*
+*sbatch
+*.ipynb
+samples
+*.html
+trace.txt
+results* 
+
+# editor configs
+.vscode/
+scripts/*

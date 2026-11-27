@@ -1,0 +1,2 @@
+id,consensus,coverage
+test_ion_amplicon_a,s3://path_to/test_ion_amplicon.fasta,s3://path_to/test_ion_amplicon.xls

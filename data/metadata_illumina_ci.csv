@@ -1,0 +1,2 @@
+id,forward,reverse
+test_illumina_a,s3://path_to/illumina_a_1.fq.gz,s3://path_to/illumina_a_2.fq.gz

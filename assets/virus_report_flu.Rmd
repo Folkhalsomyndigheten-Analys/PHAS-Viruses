@@ -1,0 +1,765 @@
+---
+title: ""
+pagetitle: "PHAS-Viruses report"
+output:
+  html_document:
+    css: "./styles.css"
+params:
+  pipeline_version: ""
+  workflow_type: ""
+  results_json: ""
+  reference_genome: ""
+  reference_annotation: ""
+  primers: ""
+  coverage: ""
+  pathogen: ""
+  fastqc: ""
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, fig.width=9.5)
+
+library(tidyverse)
+library(shiny)
+library(plotly)
+library(knitr)
+# library(sitools)
+# library(DT)
+# kableExtra
+source("functions.R")
+
+print("chunk1")
+# datatable settings and functions
+dt_class <- "compact hover"
+options(
+  DT.options = list(
+    dom = 't', # only show search box and table
+    pageLength = -1
+  )
+)
+dt_table <- function(df, escape = TRUE) {
+  DT::datatable(
+    df,
+    class = dt_class,
+    rownames = FALSE,
+    escape = escape,
+    options = list(
+      columnDefs = list(
+        list(
+          #orderable=FALSE,
+          #targets=0:(ncol(df)-1)
+          className = 'dt-center',
+          defaultContent = "-",
+          targets = "_all"
+        )
+      )
+    )
+  )
+}
+
+# infotext function
+infotext <- function(big_text, small_text) {
+  tags$div(
+    class = 'infotext',
+    tags$span(big_text, style = "font-size: 2em;"),
+    small_text
+  )
+}
+add_space <- function(text, before = 2, after = 0) {
+  spaces_b <- paste(rep("&#160;", before), collapse = "")
+  spaces_a <- paste(rep("&#160;", after), collapse = "")
+  paste0(spaces_b, text, spaces_a)
+}
+```
+
+```{r read data}
+# read data
+results_json <- jsonlite::fromJSON(params$results_json)
+```
+
+<hr>
+```{r header}
+tags$div(
+  HTML(paste(
+    "<h1 style='margin-top: 1em; margin-bottom: 0.5em;'>",
+    tags$span(style="font-weight: bold;", results_json$sample_name),
+    tags$span(style="font-size: 0.55em;", "NGS virus results"),
+    "</h1>"
+  ))
+)
+```
+
+<div class="overviewtable">
+```{r overview_table}
+overview_df <- tibble::tribble(
+  ~x, ~y,
+  "Analysis date:", as.character(as.POSIXct(Sys.Date(), origin="1970-01-01" )),
+  "Pipeline version:", params$pipeline_version,
+  "Sequencing Quality Score", as.character(round(results_json$qc$sqs, 2)),
+  "Library Quality Score", as.character(round(results_json$qc$lqs, 2))
+)
+knitr::kable(overview_df, format = "html", col.names = NULL)
+```
+</div>
+
+
+<div class="Summary_table">
+```{r Summary_table}
+# Extract relevant fields
+data_summary <- data.frame(
+  sample_name = results_json$sample_name,
+  run_name = results_json$run_name,
+  platform = results_json$platform,
+  pipeline = results_json$pipeline,
+  pipeline_version = results_json$pipeline_version,
+  primary_result = results_json$primary_result,
+  secondary_result = results_json$secondary_result,
+  pathogen = params$pathogen,
+  schema_version = results_json$schema_version
+)
+
+# Display table
+kable(t(data_summary))
+```
+
+### {.tabset}
+
+#### Flu coverage
+```{r load-coverage}
+# Specify coverage file path
+coverage_file <- params$coverage
+
+# Read coverage data
+cov <- coverage_file %>%
+  readr::read_delim(
+    delim = "\t", col_names = c("name", "position", "coverage"),
+    show_col_types = FALSE) %>%
+  as_tibble()
+
+# Compute mean coverage per segment
+coverage_summary <- cov %>%
+  group_by(name) %>%
+  summarise(Mean_Coverage = mean(coverage, na.rm = TRUE))
+
+# Display summary table
+kable(t(coverage_summary))
+```
+```{r plot-coverage}
+p <- ggplot(cov, aes(x = position, y = coverage, color = name)) +
+  geom_line() +
+  labs(title = "Coverage per Position",
+       x = "Genomic Position",
+       y = "Coverage Depth") +
+  theme_minimal() +
+  facet_wrap(~name , scales = "free", nrow = 2)
+plot(p)
+```
+
+#### IRMA Variants
+```{r irma_variants_check}
+# Check if we have variants data
+has_variants <- !is.null(results_json$results$irma_variants$data) &&
+                length(results_json$results$irma_variants$data) > 0
+```
+```{r irma_variants_content, results="asis"}
+if(has_variants) {
+
+  # Prepare variants data
+  variants_data <- results_json$results$irma_variants$data %>%
+    as_tibble() %>%
+    mutate(
+      # Format numeric columns
+      Consensus_Frequency = round(as.numeric(Consensus_Frequency), 4),
+      Minority_Frequency = round(as.numeric(Minority_Frequency), 4),
+      # Format integer columns
+      Position = as.integer(Position),
+      Total = as.integer(Total),
+      Consensus_Count = as.integer(Consensus_Count),
+      Minority_Count = as.integer(Minority_Count)
+    ) %>%
+    arrange(Reference_Name, Position)
+
+  # Summary statistics
+  cat("\n##### Summary\n\n")
+  cat("**Total variants detected:**", nrow(variants_data), "\n\n")
+
+  # Variants by segment
+  segment_summary <- variants_data %>%
+    group_by(Reference_Name) %>%
+    summarise(
+      `Variant Count` = n(),
+      `Mean Consensus Freq` = round(mean(Consensus_Frequency, na.rm = TRUE), 3),
+      `Mean Minority Freq` = round(mean(Minority_Frequency, na.rm = TRUE), 3),
+      `High Frequency (>80%)` = sum(Consensus_Frequency > 0.8, na.rm = TRUE),
+      `Medium Frequency (50-80%)` = sum(Consensus_Frequency >= 0.5 & Consensus_Frequency <= 0.8, na.rm = TRUE),
+      `Low Frequency (<50%)` = sum(Consensus_Frequency < 0.5, na.rm = TRUE)
+    ) %>%
+    arrange(Reference_Name)
+
+  cat("\n**Variants by Segment:**\n\n")
+  print(kable(segment_summary, format = "html", align = 'c') %>%
+    kableExtra::kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed"),
+      full_width = FALSE
+    ))
+
+  cat("\n\n##### Detailed Variants Table\n\n")
+  cat("Use the search boxes to filter by segment, position, or allele type.\n\n")
+
+  # Interactive table with all variants
+  DT::datatable(
+    variants_data,
+    rownames = FALSE,
+    filter = 'top',
+    extensions = c('Buttons'),
+    class = 'cell-border stripe',
+    options = list(
+      pageLength = 25,
+      scrollX = TRUE,
+      scrollY = "500px",
+      dom = 'Bfrtip',
+      buttons = list(
+        'copy',
+        list(extend = 'csv', filename = paste0(results_json$sample_name, '_variants')),
+        list(extend = 'excel', filename = paste0(results_json$sample_name, '_variants'))
+      ),
+      columnDefs = list(
+        list(className = 'dt-center', targets = "_all")
+      ),
+      order = list(list(0, 'asc'), list(1, 'asc'))
+    )
+  ) %>%
+    DT::formatStyle(
+      'Consensus_Frequency',
+      backgroundColor = DT::styleInterval(
+        c(0.5, 0.8),
+        c('#f8d7da', '#fff3cd', '#d4edda')
+      )
+    ) %>%
+    DT::formatStyle(
+      'Minority_Frequency',
+      backgroundColor = DT::styleInterval(
+        c(0.1, 0.2),
+        c('#d4edda', '#fff3cd', '#f8d7da')
+      )
+    ) %>%
+    DT::formatPercentage(c('Consensus_Frequency', 'Minority_Frequency'), 2)
+
+} else {
+  cat("\n")
+  HTML(paste(
+    "<div style='text-align: center; padding: 50px; background-color: #f8f9fa; border-radius: 8px; margin: 20px 0;'>",
+    "<h3 style='color: #6c757d;'>No variants detected by IRMA</h3>",
+    "<p style='color: #6c757d;'>This could indicate very low coverage or no viral sequences present.</p>",
+    "</div>"
+  ))
+}
+```
+---
+
+##### IRMA Segment QC
+```{r irma_qc_check}
+# Check if irma_qc data is present in the results JSON
+has_irma_qc <- !is.null(results_json$results$irma_qc$data) &&
+               length(results_json$results$irma_qc$data) > 0
+```
+```{r irma_qc_content, results="asis"}
+if (has_irma_qc) {
+
+  qc_data <- results_json$results$irma_qc$data %>%
+    as_tibble() %>%
+    mutate(
+      avg_coverage     = round(as.numeric(avg_coverage), 1),
+      sequence_length  = as.integer(sequence_length),
+      leading_ns       = as.integer(leading_ns),
+      trailing_ns      = as.integer(trailing_ns),
+      final_n_fraction = if ("final_n_fraction" %in% names(.)) round(as.numeric(final_n_fraction), 3) else NA_real_,
+      final_n_count    = if ("final_n_count" %in% names(.)) as.integer(final_n_count) else NA_integer_,
+      final_max_n_run  = if ("final_max_n_run" %in% names(.)) as.integer(final_max_n_run) else NA_integer_
+    ) %>%
+    arrange(segment)
+
+  # Count pass / filtered
+  n_pass     <- sum(qc_data$status == "pass",     na.rm = TRUE)
+  n_filtered <- sum(qc_data$status == "filtered", na.rm = TRUE)
+  n_missing  <- sum(qc_data$status == "not_assembled", na.rm = TRUE)
+
+  cat("**Segments passing QC:**", n_pass, "  |  ",
+      "**Segments flagged:**", n_filtered, "  |  ",
+      "**Segments not assembled:**", n_missing, "\n\n")
+
+  # Colour-code status column
+  status_colours <- ifelse(
+    qc_data$status == "pass",
+    "<span style='color:#28a745;font-weight:bold;'>&#10003; pass</span>",
+    ifelse(
+      qc_data$status == "filtered",
+      "<span style='color:#dc3545;font-weight:bold;'>&#9888; filtered</span>",
+      "<span style='color:#6c757d;font-weight:bold;'>&#8212; not assembled</span>"
+    )
+  )
+
+  # Colour-code deletion hotspot warning column
+  hotspot_colours <- ifelse(
+    !is.na(qc_data$deletion_hotspot_warning) & qc_data$deletion_hotspot_warning != "",
+    "<span style='color:#e67e00;font-weight:bold;'>&#9888; possible bleeding</span>",
+    "<span style='color:#28a745;'>&#10003; none</span>"
+  )
+
+  n_warning_colours <- ifelse(
+    "final_n_warning" %in% names(qc_data) &
+      !is.na(qc_data$final_n_warning) & qc_data$final_n_warning != "",
+    "<span style='color:#dc3545;font-weight:bold;'>&#9888; excessive N</span>",
+    "<span style='color:#28a745;'>&#10003; none</span>"
+  )
+
+  qc_display <- qc_data %>%
+    mutate(
+      status = status_colours,
+      deletion_hotspot_warning = hotspot_colours,
+      final_n_warning = if ("final_n_warning" %in% names(.)) n_warning_colours else NA_character_
+    )
+
+  display_cols <- c("segment", "status", "reason", "deletion_hotspot_warning",
+                    "final_n_warning", "final_n_fraction", "final_n_count",
+                    "final_max_n_run", "deletion_hotspot_max_window_frac",
+                    "avg_coverage", "sequence_length", "leading_ns", "trailing_ns")
+  display_cols <- display_cols[display_cols %in% names(qc_display)]
+
+  qc_display <- qc_display %>% select(all_of(display_cols))
+
+  cat("> **Note:** Flagged segments are advisory only. All downstream results ",
+      "(VCF, BAM, consensus) are still produced for every segment. ",
+      "Disregard results for any segment marked as *filtered* or *not assembled*. ",
+      "A **possible bleeding** warning indicates a deletion hotspot was detected — ",
+      "this may indicate severe inter-sample cross-contamination and the run may ",
+      "need to be repeated. An **excessive N** warning reflects the final masked ",
+      "consensus (coverage dropout / padding) and may indicate poor segment coverage.\n\n")
+
+  col_labels <- c(
+    segment = "Segment", status = "Status", reason = "Reason",
+    deletion_hotspot_warning = "Bleeding Warning",
+    final_n_warning = "Excessive N Warning",
+    final_n_fraction = "Final N Fraction",
+    final_n_count = "Final N Count",
+    final_max_n_run = "Longest N Run",
+    deletion_hotspot_max_window_frac = "Peak Deletion Fraction",
+    avg_coverage = "Avg Coverage (×)",
+    sequence_length = "Consensus Length (bp)",
+    leading_ns = "Leading Ns", trailing_ns = "Trailing Ns"
+  )
+
+  DT::datatable(
+    qc_display,
+    rownames   = FALSE,
+    escape     = FALSE,
+    extensions = c("Buttons"),
+    class      = "cell-border stripe",
+    colnames   = unname(col_labels[names(qc_display)]),
+    options = list(
+      pageLength = 10,
+      scrollX    = TRUE,
+      dom        = "Bfrtip",
+      buttons    = list(
+        "copy",
+        list(extend = "csv",   filename = paste0(results_json$sample_name, "_irma_qc")),
+        list(extend = "excel", filename = paste0(results_json$sample_name, "_irma_qc"))
+      ),
+      columnDefs = list(
+        list(className = "dt-center", targets = "_all")
+      )
+    )
+  )
+
+} else {
+  HTML(paste(
+    "<div style='text-align: center; padding: 30px; background-color: #f8f9fa;",
+    "border-radius: 8px; margin: 20px 0;'>",
+    "<p style='color: #6c757d;'>IRMA segment QC data not available.</p>",
+    "</div>"
+  ))
+}
+```
+
+#### QC
+```{r check_fastqc_availability}
+# For amplicon workflow, we don't have raw reads, so no FastQC data
+has_fastqc <- params$workflow_type == "wgs" &&
+              !is.null(params$fastqc) &&
+              params$fastqc != "" &&
+              file.exists(params$fastqc) &&
+              file.size(params$fastqc) > 0
+```
+```{r load_fastqc_data}
+if (has_fastqc) {
+  fastqc_data <- try({
+    fastqc_json <- jsonlite::fromJSON(params$fastqc)
+    fastqc_json$fastqc$data
+  }, silent = TRUE)
+
+  # If parsing failed, set to NULL
+  if (inherits(fastqc_data, "try-error")) {
+    fastqc_data <- NULL
+    has_fastqc <- FALSE
+  }
+} else {
+  fastqc_data <- NULL
+}
+```
+
+```{r helper_functions}
+# Helper to convert single record to data frame
+ensure_dataframe <- function(data) {
+  if(is.null(data)) return(NULL)
+  
+  # If it's already a data frame, return it
+  if(is.data.frame(data)) return(data)
+  
+  # If it's a named list (single record), convert to data frame
+  if(is.list(data) && !is.null(names(data))) {
+    tryCatch({
+      as.data.frame(data, stringsAsFactors = FALSE)
+    }, error = function(e) NULL)
+  } else {
+    NULL
+  }
+}
+
+# NEW: Convert range strings to numeric midpoints
+convert_length_ranges <- function(data) {
+  if(is.null(data)) return(NULL)
+  if(!is.data.frame(data)) return(NULL)
+  if(!"Length" %in% names(data)) return(NULL)
+  
+  # Check if Length column contains ranges (strings like "0-99")
+  if(is.character(data$Length) && any(grepl("-", data$Length))) {
+    # Convert ranges to midpoints
+    data$Length_Original <- data$Length  # Keep original for hover text
+    data$Length <- sapply(data$Length, function(range_str) {
+      parts <- as.numeric(strsplit(range_str, "-")[[1]])
+      if(length(parts) == 2) {
+        mean(parts)  # Use midpoint
+      } else {
+        NA
+      }
+    })
+  }
+  
+  return(data)
+}
+
+# Helper function that's completely safe
+is_valid_for_plotting <- function(data) {
+  if(is.null(data)) return(FALSE)
+  if(!is.data.frame(data)) return(FALSE)
+  
+  # Try to get nrow safely
+  n <- tryCatch(nrow(data), error = function(e) 0)
+  if(is.null(n)) return(FALSE)
+  if(is.na(n)) return(FALSE)
+  if(n <= 0) return(FALSE)
+  
+  return(TRUE)
+}
+```
+
+##### Read length distribution
+```{r mean_length_plot, fig.show='hold', fig.height=3.5}
+if(has_fastqc && !is.null(fastqc_data) && length(fastqc_data) > 0) {
+  
+  # Safely extract read data and ensure it's a data frame
+  reads_length_1 <- tryCatch({
+    if(!is.null(fastqc_data$read_1)) {
+      raw_data <- fastqc_data$read_1$sequence_length_distribution
+      df <- ensure_dataframe(raw_data)
+      convert_length_ranges(df)  # Convert ranges to numbers
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  reads_length_2 <- tryCatch({
+    if(!is.null(fastqc_data$read_2)) {
+      raw_data <- fastqc_data$read_2$sequence_length_distribution
+      df <- ensure_dataframe(raw_data)
+      convert_length_ranges(df)  # Convert ranges to numbers
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  # Use our bulletproof helper function
+  can_plot_1 <- is_valid_for_plotting(reads_length_1)
+  can_plot_2 <- is_valid_for_plotting(reads_length_2)
+  
+  # Collect plots to render
+  plots_to_show <- list()
+  
+  if(can_plot_1) {
+    # Check if single point (uniform length) or multiple
+    plot_mode <- if(nrow(reads_length_1) == 1) "markers" else "lines+markers"
+    
+    # Check if we have original range strings
+    hover_text <- if("Length_Original" %in% names(reads_length_1)) {
+      sprintf("Range: %s<br>Count: %s", reads_length_1$Length_Original, reads_length_1$Count)
+    } else {
+      sprintf("Length: %d bp<br>Count: %s", reads_length_1$Length, reads_length_1$Count)
+    }
+    
+    p1 <- plot_ly(as_tibble(reads_length_1), 
+                  x = ~Length, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p1 <- p1 %>% layout(
+      title = "Mean length distribution (Read 1)",
+      xaxis = list(title = "Sequence Length (bp)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point
+    if(nrow(reads_length_1) == 1) {
+      p1 <- p1 %>% add_annotations(
+        x = reads_length_1$Length[1],
+        y = reads_length_1$Count[1],
+        text = sprintf("All reads: %d bp", reads_length_1$Length[1]),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p1
+  }
+  
+  if(can_plot_2) {
+    # Check if single point (uniform length) or multiple
+    plot_mode <- if(nrow(reads_length_2) == 1) "markers" else "lines+markers"
+    
+    # Check if we have original range strings
+    hover_text <- if("Length_Original" %in% names(reads_length_2)) {
+      sprintf("Range: %s<br>Count: %s", reads_length_2$Length_Original, reads_length_2$Count)
+    } else {
+      sprintf("Length: %d bp<br>Count: %s", reads_length_2$Length, reads_length_2$Count)
+    }
+    
+    p2 <- plot_ly(as_tibble(reads_length_2), 
+                  x = ~Length, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p2 <- p2 %>% layout(
+      title = "Mean length distribution (Read 2)",
+      xaxis = list(title = "Sequence Length (bp)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point
+    if(nrow(reads_length_2) == 1) {
+      p2 <- p2 %>% add_annotations(
+        x = reads_length_2$Length[1],
+        y = reads_length_2$Count[1],
+        text = sprintf("All reads: %d bp", reads_length_2$Length[1]),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p2
+  }
+  
+  # Render all plots using htmltools
+  if(length(plots_to_show) > 0) {
+    htmltools::tagList(plots_to_show)
+  } else {
+    HTML(paste(
+      "<div style='text-align: center; padding: 30px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<p style='color: #6c757d;'>Length distribution data not available.</p>",
+      "</div>"
+    ))
+  }
+  
+} else {
+  # No FastQC data available
+  if (params$workflow_type == "amplicon") {
+    HTML(paste(
+      "<div style='text-align: center; padding: 50px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<h4 style='color: #6c757d;'>QC Metrics Not Available for Amplicon Workflow</h4>",
+      "<p style='color: #6c757d;'>The amplicon workflow starts with pre-assembled consensus sequences,<br>",
+      "so read-level quality metrics (FastQC) are not applicable.</p>",
+      "</div>"
+    ))
+  } else {
+    HTML(paste(
+      "<div style='text-align: center; padding: 50px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<h4 style='color: #6c757d;'>QC Data Not Available</h4>",
+      "<p style='color: #6c757d;'>FastQC quality control data could not be loaded or is missing.</p>",
+      "</div>"
+    ))
+  }
+}
+```
+
+##### Mean read quality distribution
+```{r mean_quality_plot, fig.show='hold', fig.height=3.5}
+if(has_fastqc && !is.null(fastqc_data) && length(fastqc_data) > 0) {
+  
+  # Safely extract read data - Quality scores are already numeric!
+  reads_quality_1 <- tryCatch({
+    if(!is.null(fastqc_data$read_1) && !is.null(fastqc_data$read_1$sequence_quality_scores)) {
+      raw_data <- fastqc_data$read_1$sequence_quality_scores
+      ensure_dataframe(raw_data)  # No conversion needed - Quality is already numeric!
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  reads_quality_2 <- tryCatch({
+    if(!is.null(fastqc_data$read_2) && !is.null(fastqc_data$read_2$sequence_quality_scores)) {
+      raw_data <- fastqc_data$read_2$sequence_quality_scores
+      ensure_dataframe(raw_data)  # No conversion needed - Quality is already numeric!
+    } else {
+      NULL
+    }
+  }, error = function(e) NULL)
+  
+  # Use our bulletproof helper function
+  can_plot_1 <- is_valid_for_plotting(reads_quality_1)
+  can_plot_2 <- is_valid_for_plotting(reads_quality_2)
+  
+  # Collect plots to render
+  plots_to_show <- list()
+  
+  if(can_plot_1) {
+    # Check if single point or multiple
+    plot_mode <- if(nrow(reads_quality_1) == 1) "markers" else "lines+markers"
+    
+    # Create hover text
+    hover_text <- sprintf("Quality: %d<br>Count: %s", 
+                          reads_quality_1$Quality, 
+                          reads_quality_1$Count)
+    
+    p1 <- plot_ly(as_tibble(reads_quality_1), 
+                  x = ~Quality, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p1 <- p1 %>% layout(
+      title = "Mean quality per read (Read 1)",
+      xaxis = list(title = "Mean Sequence Quality (Phred Score)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point (like uniform quality)
+    if(nrow(reads_quality_1) == 1) {
+      p1 <- p1 %>% add_annotations(
+        x = reads_quality_1$Quality[1],
+        y = reads_quality_1$Count[1],
+        text = sprintf("Quality: %d", round(reads_quality_1$Quality[1])),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p1
+  }
+  
+  if(can_plot_2) {
+    # Check if single point or multiple
+    plot_mode <- if(nrow(reads_quality_2) == 1) "markers" else "lines+markers"
+    
+    # Create hover text
+    hover_text <- sprintf("Quality: %d<br>Count: %s", 
+                          reads_quality_2$Quality, 
+                          reads_quality_2$Count)
+    
+    p2 <- plot_ly(as_tibble(reads_quality_2), 
+                  x = ~Quality, 
+                  y = ~Count, 
+                  type = 'scatter', 
+                  mode = plot_mode,
+                  text = hover_text,
+                  hoverinfo = 'text',
+                  marker = list(size = 8, color = 'blue'),
+                  line = list(width = 3))
+    
+    p2 <- p2 %>% layout(
+      title = "Mean quality per read (Read 2)",
+      xaxis = list(title = "Mean Sequence Quality (Phred Score)"),
+      yaxis = list(title = "Counts")
+    )
+    
+    # Add annotation for single point
+    if(nrow(reads_quality_2) == 1) {
+      p2 <- p2 %>% add_annotations(
+        x = reads_quality_2$Quality[1],
+        y = reads_quality_2$Count[1],
+        text = sprintf("Quality: %d", round(reads_quality_2$Quality[1])),
+        showarrow = TRUE,
+        arrowhead = 2,
+        ax = 40,
+        ay = -40
+      )
+    }
+    
+    plots_to_show[[length(plots_to_show) + 1]] <- p2
+  }
+  
+  # Render all plots using htmltools
+  if(length(plots_to_show) > 0) {
+    htmltools::tagList(plots_to_show)
+  } else {
+    HTML(paste(
+      "<div style='text-align: center; padding: 30px; background-color: #f8f9fa; border-radius: 8px;'>",
+      "<p style='color: #6c757d;'>Quality score distribution data not available.</p>",
+      "</div>"
+    ))
+  }
+  
+} else {
+  # No FastQC data
+  cat("")
+}
+```
+
+#### Tool information
+```{r tool_info, eval=TRUE, comment=''}
+#get all tool names
+tools_vec = results_json$results %>%
+  names() %>%
+  sort() # sort alphabetically
+
+# create table
+tool_tbl = data.frame("Tool" = tools_vec,
+                   "Version" = NA,
+                   row.names = tools_vec)
+
+# add data for tools that have results
+for(i in intersect(tools_vec, names(results_json$results))){
+  tool_tbl[i, "Version"] = results_json$results[[i]]$version[1]
+}
+
+knitr::kable(tool_tbl, escape = FALSE, row.names = FALSE)
+```
+
+### {-}
